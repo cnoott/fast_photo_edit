@@ -11,6 +11,7 @@ export interface ProjectRow {
   id: number;
   name: string;
   slug: string;
+  indexId?: number;
   createdAt: string;
   lastOpenedAt: string | null;
 }

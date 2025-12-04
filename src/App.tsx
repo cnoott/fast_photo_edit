@@ -10,6 +10,7 @@ import {
 import { CullingView } from "./components/CullingView";
 import { Settings } from "./components/Settings";
 import { Modal } from "./components/Modal";
+import { SelectedView } from "./components/SelectedView";
 
 export default function App() {
   const [status, setStatus] = useState<IndexerStatus | null>(null);
@@ -18,10 +19,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [rootDir, setRootDir] = useState("");
   const [rootInitialized, setRootInitialized] = useState(false);
+  const [resetCatalog, setResetCatalog] = useState(false);
   const [projectName, setProjectName] = useState("");
   const [busy, setBusy] = useState(false);
   const [activeProject, setActiveProject] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selectedViewProjectId, setSelectedViewProjectId] = useState<number | null>(null);
 
   useEffect(() => {
     void refreshAll();
@@ -79,7 +82,12 @@ export default function App() {
     }
     try {
       setBusy(true);
-      await runIndexer({ rootDir, sortingKey: "created_at" });
+      await runIndexer({
+        rootDir,
+        sortingKey: "created_at",
+        forceFullReindex: true,
+        resetCatalog,
+      });
       setError(null);
       await refreshStatus();
     } catch (err) {
@@ -171,9 +179,12 @@ export default function App() {
                     <li key={p.id}>
                       <div className="project-name row-space">
                         <span>{p.name}</span>
-                        <button onClick={() => setActiveProject(p.id)}>
-                          {activeProject === p.id ? "Active" : "Open"}
-                        </button>
+                        <div className="row" style={{ gap: "6px" }}>
+                          <button onClick={() => setSelectedViewProjectId(p.id)}>Chosen</button>
+                          <button onClick={() => setActiveProject(p.id)}>
+                            {activeProject === p.id ? "Active" : "Open"}
+                          </button>
+                        </div>
                       </div>
                       <div className="project-meta">
                         Seen {p.seenCount}/{p.totalImages} • In project {p.inProjectCount} • Slug{" "}
@@ -193,7 +204,7 @@ export default function App() {
         </>
       )}
 
-      {activeProject && (
+      {activeProject && !selectedViewProjectId && (
         <div className="culling-page">
           <div className="row-space">
             <button className="icon-button" onClick={() => setActiveProject(null)}>
@@ -216,6 +227,19 @@ export default function App() {
         <Modal title="Project Settings" onClose={() => setSettingsOpen(false)}>
           <Settings projectId={activeProject} />
         </Modal>
+      )}
+
+      {selectedViewProjectId && (
+        <div className="culling-page">
+          <SelectedView
+            projectId={selectedViewProjectId}
+            onBack={() => setSelectedViewProjectId(null)}
+            onOpenCulling={() => {
+              setActiveProject(selectedViewProjectId);
+              setSelectedViewProjectId(null);
+            }}
+          />
+        </div>
       )}
     </div>
   );

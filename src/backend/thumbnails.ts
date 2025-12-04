@@ -1,8 +1,9 @@
-import { mkdir, stat, writeFile, rm } from "node:fs/promises";
+import { mkdir, stat, writeFile, rm, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Database } from "bun:sqlite";
+import { convertToJpegCached } from "./images";
 
 type DB = Database;
 
@@ -24,7 +25,7 @@ export interface ThumbnailResult {
 const DEFAULT_CACHE_DIR = "thumbnails";
 const DEFAULT_CACHE_LIMIT = 1_000_000_000; // ~1GB
 const TARGET_SIZE = 512; // px on long edge
-const DEFAULT_QUALITY = 70;
+const DEFAULT_QUALITY = 85;
 
 export async function getOrCreateThumbnail(
   db: DB,
@@ -78,7 +79,7 @@ export async function getOrCreateThumbnail(
     ts: now,
   });
 
-  await enforceCacheLimit(db, cacheLimit);
+  await enforceCacheLimit(db, cacheLimit, cacheDir);
 
   return { path: thumbPath, width, height, sizeBytes, format };
 }
@@ -99,25 +100,26 @@ async function generateThumbnail(
   const filename = `${hash}.jpg`;
   const destPath = path.join(opts.cacheDir, filename);
 
-  // Try to use sharp if available; otherwise fall back to copying the original.
+  const converted = await convertToJpegCached(imagePath, {
+    maxEdge: TARGET_SIZE,
+    quality: opts.quality,
+    cacheDir: opts.cacheDir,
+    hashSalt: "thumb",
+  });
+  if (converted) return converted;
+
+  console.warn("Thumbnail generation using sharp failed; falling back to copy");
   try {
-    const sharp = await import("sharp");
-    const pipeline = sharp.default(imagePath)
-      .rotate()
-      .resize(TARGET_SIZE, TARGET_SIZE, { fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: opts.quality, mozjpeg: true, chromaSubsampling: "4:2:0" });
-    await pipeline.toFile(destPath);
+    // Only copy files that are already JPEG-like; copying RAW bytes into a .jpg results in blank previews.
+    const data = await Bun.file(imagePath).arrayBuffer();
+    const buf = Buffer.from(data);
+    const isJpeg = buf.length > 2 && buf[0] === 0xff && buf[1] === 0xd8;
+    if (!isJpeg) return null;
+    await writeFile(destPath, buf);
     return destPath;
-  } catch (err) {
-    console.warn("Thumbnail generation using sharp failed; falling back to copy", err);
-    try {
-      const data = await Bun.file(imagePath).arrayBuffer();
-      await writeFile(destPath, Buffer.from(data));
-      return destPath;
-    } catch (copyErr) {
-      console.error("Fallback thumbnail copy failed", copyErr);
-      return null;
-    }
+  } catch (copyErr) {
+    console.error("Fallback thumbnail copy failed", copyErr);
+    return null;
   }
 }
 
@@ -143,31 +145,54 @@ async function inspectFile(filePath: string) {
   };
 }
 
-async function enforceCacheLimit(db: DB, limitBytes: number) {
-  const row = db
-    .query("SELECT SUM(size_bytes) as total FROM thumbnails")
-    .get() as { total: number | null } | undefined;
-  let total = row?.total ?? 0;
+async function enforceCacheLimit(db: DB, limitBytes: number, cacheDir: string) {
+  await enforceDiskCacheLimit(db, limitBytes, cacheDir);
+}
+
+async function enforceDiskCacheLimit(db: DB, limitBytes: number, cacheDir: string) {
+  const files = await collectCacheFiles(cacheDir);
+  let total = files.reduce((sum, f) => sum + f.sizeBytes, 0);
   if (total <= limitBytes) return;
 
-  const victims = db
-    .query(
-      `SELECT image_id, thumb_path, size_bytes
-       FROM thumbnails
-       ORDER BY last_accessed_at ASC`,
-    )
-    .all() as Array<{ image_id: number; thumb_path: string; size_bytes: number }>;
-
-  for (const victim of victims) {
+  // Remove oldest first (based on mtime) until under budget.
+  files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  for (const victim of files) {
     try {
-      await rm(victim.thumb_path, { force: true });
+      await rm(victim.path, { force: true });
     } catch (err) {
-      console.warn("Failed to delete thumbnail", victim.thumb_path, err);
+      console.warn("Failed to delete thumbnail", victim.path, err);
     }
-    db.query("DELETE FROM thumbnails WHERE image_id = $id").run({
-      id: victim.image_id,
-    });
-    total -= victim.size_bytes;
+    db.query("DELETE FROM thumbnails WHERE thumb_path = $path").run({ path: victim.path });
+    total -= victim.sizeBytes;
     if (total <= limitBytes) break;
   }
+}
+
+async function collectCacheFiles(baseDir: string) {
+  const out: Array<{ path: string; sizeBytes: number; mtimeMs: number }> = [];
+  const stack = [baseDir];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (_err) {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      try {
+        const info = await stat(full);
+        out.push({ path: full, sizeBytes: info.size, mtimeMs: info.mtimeMs });
+      } catch (_err) {
+        continue;
+      }
+    }
+  }
+  return out;
 }

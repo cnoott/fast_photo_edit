@@ -96,6 +96,7 @@ export function updateProjectImageState(db: DB, input: UpdateStateInput) {
 
 export interface FetchCursorParams {
   projectId: number;
+  projectIndexId: number;
   limit?: number;
   offset?: number;
   filter?: "all" | "seen" | "unseen" | "in_project" | "not_in_project";
@@ -128,13 +129,14 @@ export function fetchProjectImages(db: DB, params: FetchCursorParams): ImageCurs
       FROM images i
       LEFT JOIN project_image_state pis
         ON pis.image_id = i.id AND pis.project_id = $projectId
-      WHERE 1=1 ${where}
+      WHERE i.index_id = $indexId ${where}
       ORDER BY i.traversal_order ASC
       LIMIT $limit OFFSET $offset
       `,
     )
     .all({
       projectId: params.projectId,
+      indexId: params.projectIndexId,
       limit,
       offset,
     }) as ImageCursorRow[];

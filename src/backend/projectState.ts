@@ -6,19 +6,28 @@ export interface ProjectState {
   projectId: number;
   lastImageId: number | null;
   lastOffset: number;
+  indexId: number;
+  rootPath: string | null;
 }
 
 export function getProjectState(db: DB, projectId: number): ProjectState {
   const row = db
     .query(
-      `SELECT last_image_id as lastImageId, last_offset as lastOffset
-       FROM project_state WHERE project_id = $id`,
+      `SELECT ps.last_image_id as lastImageId, ps.last_offset as lastOffset, p.index_id as indexId, idx.root_path as rootPath
+       FROM project_state ps
+       LEFT JOIN projects p ON p.id = ps.project_id
+       LEFT JOIN indexes idx ON idx.id = p.index_id
+       WHERE ps.project_id = $id`,
     )
-    .get({ id: projectId }) as { lastImageId: number | null; lastOffset: number | null } | undefined;
+    .get({ id: projectId }) as
+    | { lastImageId: number | null; lastOffset: number | null; indexId: number; rootPath: string | null }
+    | undefined;
   return {
     projectId,
     lastImageId: row?.lastImageId ?? null,
     lastOffset: row?.lastOffset ?? 0,
+    indexId: row?.indexId ?? 1,
+    rootPath: row?.rootPath ?? null,
   };
 }
 

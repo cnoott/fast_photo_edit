@@ -23,7 +23,8 @@ export async function exportProject(
     .query(
       `SELECT i.path
        FROM project_image_state pis
-       JOIN images i ON pis.image_id = i.id
+       JOIN projects p ON p.id = pis.project_id
+       JOIN images i ON pis.image_id = i.id AND i.index_id = p.index_id
        WHERE pis.project_id = $projectId AND pis.in_project = 1
        ORDER BY i.traversal_order ASC`,
     )

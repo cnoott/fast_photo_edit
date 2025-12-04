@@ -62,32 +62,44 @@ export async function runIndexer(db: DB, options: IndexerOptions): Promise<Index
   setAppState(db, "sorting_key", sortingKey);
 
   const indexerState = db
-    .query("SELECT sorting_key FROM indexer_state WHERE id = 1")
-    .get() as { sorting_key: string } | undefined;
+    .query("SELECT sorting_key, current_index_id FROM indexer_state WHERE id = 1")
+    .get() as { sorting_key: string; current_index_id: number | null } | undefined;
+
+  const existingIndex = db
+    .query("SELECT id FROM indexes WHERE root_path = $root")
+    .get({ root: resolvedRoot }) as { id: number } | undefined;
+
+  const indexId =
+    existingIndex?.id ??
+    (db
+      .query(
+        "INSERT INTO indexes (root_path, sorting_key, created_at) VALUES ($root, $sortingKey, $now) RETURNING id",
+      )
+      .get({ root: resolvedRoot, sortingKey, now: startedAt }) as { id: number }).id;
   const shouldResequence =
     options.forceFullReindex === true ||
     (indexerState && indexerState.sorting_key !== sortingKey);
 
   db.query(
     `UPDATE indexer_state
-     SET root_path = $root, sorting_key = $sortingKey, last_cursor = NULL, last_run_started_at = $started, last_run_finished_at = NULL
+     SET root_path = $root, sorting_key = $sortingKey, current_index_id = $indexId, last_cursor = NULL, last_run_started_at = $started, last_run_finished_at = NULL
      WHERE id = 1`,
-  ).run({ root: resolvedRoot, sortingKey, started: startedAt });
+  ).run({ root: resolvedRoot, sortingKey, indexId, started: startedAt });
 
   const maxTraversalRow = db
-    .query("SELECT MAX(traversal_order) as max_order FROM images")
-    .get() as { max_order: number | null } | undefined;
+    .query("SELECT MAX(traversal_order) as max_order FROM images WHERE index_id = $indexId")
+    .get({ indexId }) as { max_order: number | null } | undefined;
   let nextTraversalOrder =
     shouldResequence || maxTraversalRow?.max_order == null
       ? 0
       : maxTraversalRow.max_order + 1;
 
   const selectImageStmt = db.query(
-    "SELECT id, traversal_order FROM images WHERE path = $path",
+    "SELECT id, traversal_order FROM images WHERE path = $path AND index_id = $indexId",
   );
   const insertImageStmt = db.query(
-    `INSERT INTO images (path, folder_path, traversal_order, created_at, modified_at)
-     VALUES ($path, $folder, $order, $createdAt, $modifiedAt)`,
+    `INSERT INTO images (index_id, path, folder_path, traversal_order, created_at, modified_at)
+     VALUES ($indexId, $path, $folder, $order, $createdAt, $modifiedAt)`,
   );
   const updateImageStmt = db.query(
     `UPDATE images
@@ -118,6 +130,7 @@ export async function runIndexer(db: DB, options: IndexerOptions): Promise<Index
 
   for await (const file of walkImages(resolvedRoot, sortingKey)) {
     const existing = selectImageStmt.get({
+      indexId,
       path: file.path,
     }) as { id: number; traversal_order: number } | undefined;
 

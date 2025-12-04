@@ -6,6 +6,7 @@ type DB = Database;
 export interface CreateProjectInput {
   name: string;
   slug?: string;
+  indexId?: number;
 }
 
 export interface ProjectWithCounts extends ProjectRow {
@@ -15,11 +16,6 @@ export interface ProjectWithCounts extends ProjectRow {
 }
 
 export function listProjects(db: DB): ProjectWithCounts[] {
-  const totalImagesRow = db
-    .query("SELECT COUNT(*) as count FROM images")
-    .get() as { count: number };
-  const totalImages = totalImagesRow?.count ?? 0;
-
   const rows = db
     .query(
       `
@@ -27,8 +23,10 @@ export function listProjects(db: DB): ProjectWithCounts[] {
         p.id,
         p.name,
         p.slug,
+        p.index_id as indexId,
         p.created_at as createdAt,
         p.last_opened_at as lastOpenedAt,
+        (SELECT COUNT(*) FROM images i WHERE i.index_id = p.index_id) as totalImages,
         COUNT(pis.image_id) as touched,
         SUM(CASE WHEN pis.seen = 1 THEN 1 ELSE 0 END) as seenCount,
         SUM(CASE WHEN pis.in_project = 1 THEN 1 ELSE 0 END) as inProjectCount
@@ -42,19 +40,22 @@ export function listProjects(db: DB): ProjectWithCounts[] {
     id: number;
     name: string;
     slug: string;
+    indexId: number;
     createdAt: string;
     lastOpenedAt: string | null;
     seenCount: number | null;
     inProjectCount: number | null;
+    totalImages: number | null;
   }>;
 
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
     slug: row.slug,
+    indexId: row.indexId,
     createdAt: row.createdAt,
     lastOpenedAt: row.lastOpenedAt,
-    totalImages,
+    totalImages: row.totalImages ?? 0,
     seenCount: row.seenCount ?? 0,
     inProjectCount: row.inProjectCount ?? 0,
   }));
@@ -63,20 +64,26 @@ export function listProjects(db: DB): ProjectWithCounts[] {
 export function createProject(db: DB, input: CreateProjectInput): ProjectRow {
   const now = new Date().toISOString();
   const slug = ensureUniqueSlug(db, input.slug ?? slugify(input.name));
+  const indexId =
+    input.indexId ??
+    ((db
+      .query("SELECT current_index_id as id FROM indexer_state WHERE id = 1")
+      .get() as { id: number } | undefined)?.id ?? 1);
 
   db.query(
-    `INSERT INTO projects (name, slug, created_at, last_opened_at)
-     VALUES ($name, $slug, $createdAt, $lastOpenedAt)`,
+    `INSERT INTO projects (name, slug, index_id, created_at, last_opened_at)
+     VALUES ($name, $slug, $indexId, $createdAt, $lastOpenedAt)`,
   ).run({
     name: input.name,
     slug: slug,
+    indexId,
     createdAt: now,
     lastOpenedAt: now,
   });
 
   const project = db
     .query(
-      `SELECT id, name, slug, created_at as createdAt, last_opened_at as lastOpenedAt
+      `SELECT id, name, slug, index_id as indexId, created_at as createdAt, last_opened_at as lastOpenedAt
        FROM projects WHERE slug = $slug`,
     )
     .get({ slug }) as ProjectRow;

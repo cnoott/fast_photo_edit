@@ -24,6 +24,7 @@ export interface ProjectSummary {
   id: number;
   name: string;
   slug: string;
+  indexId?: number;
   createdAt: string;
   lastOpenedAt: string | null;
   totalImages: number;
@@ -41,6 +42,7 @@ export async function runIndexer(body: {
   rootDir: string;
   sortingKey?: "created_at" | "modified_at";
   forceFullReindex?: boolean;
+  resetCatalog?: boolean;
 }) {
   const res = await fetch(`${API_BASE}/api/indexer/run`, {
     method: "POST",

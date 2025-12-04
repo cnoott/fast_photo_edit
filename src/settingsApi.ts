@@ -5,7 +5,7 @@ export async function fetchProjectSettings(projectId: number) {
     `${API_BASE}/api/project-settings?projectId=${encodeURIComponent(projectId)}`,
   );
   if (!res.ok) throw new Error("Failed to fetch project settings");
-  return res.json() as Promise<{ projectId: number; exportPath: string | null }>;
+  return res.json() as Promise<{ projectId: number; exportPath: string | null; rootPath: string | null; indexId: number }>;
 }
 
 export async function saveProjectSettings(projectId: number, settings: { exportPath?: string }) {

@@ -4,14 +4,31 @@ export function createTables(db: Database) {
   db.run("PRAGMA journal_mode = WAL;");
   db.run("PRAGMA foreign_keys = ON;");
 
+  const columnExists = (table: string, column: string): boolean => {
+    const rows = db.query("PRAGMA table_info(" + table + ")").all() as Array<{ name: string }>;
+    return rows.some((r) => r.name === column);
+  };
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS indexes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      root_path TEXT NOT NULL UNIQUE,
+      sorting_key TEXT NOT NULL DEFAULT 'created_at',
+      created_at TEXT NOT NULL
+    );
+  `);
+
   db.run(`
     CREATE TABLE IF NOT EXISTS images (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      path TEXT NOT NULL UNIQUE,
+      index_id INTEGER NOT NULL DEFAULT 1,
+      path TEXT NOT NULL,
       folder_path TEXT NOT NULL,
       traversal_order INTEGER NOT NULL,
       created_at TEXT NOT NULL,
-      modified_at TEXT NOT NULL
+      modified_at TEXT NOT NULL,
+      FOREIGN KEY (index_id) REFERENCES indexes(id) ON DELETE CASCADE,
+      UNIQUE (index_id, path)
     );
   `);
   db.run(
@@ -22,10 +39,12 @@ export function createTables(db: Database) {
   db.run(`
     CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      index_id INTEGER NOT NULL DEFAULT 1,
       name TEXT NOT NULL,
       slug TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL,
-      last_opened_at TEXT
+      last_opened_at TEXT,
+      FOREIGN KEY (index_id) REFERENCES indexes(id) ON DELETE CASCADE
     );
   `);
 
@@ -113,12 +132,27 @@ export function createTables(db: Database) {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       root_path TEXT NOT NULL,
       sorting_key TEXT NOT NULL DEFAULT 'created_at',
+      current_index_id INTEGER DEFAULT 1,
       last_cursor TEXT,
       last_run_started_at TEXT,
       last_run_finished_at TEXT
     );
   `);
+
+  // Lightweight migrations for existing installs (guarded).
+  if (!columnExists("images", "index_id")) {
+    db.run("ALTER TABLE images ADD COLUMN index_id INTEGER NOT NULL DEFAULT 1;");
+  }
+  if (!columnExists("projects", "index_id")) {
+    db.run("ALTER TABLE projects ADD COLUMN index_id INTEGER NOT NULL DEFAULT 1;");
+  }
+  if (!columnExists("indexer_state", "current_index_id")) {
+    db.run("ALTER TABLE indexer_state ADD COLUMN current_index_id INTEGER DEFAULT 1;");
+  }
   db.run(
-    "INSERT OR IGNORE INTO indexer_state (id, root_path, sorting_key) VALUES (1, '', 'created_at');",
+    "INSERT OR IGNORE INTO indexes (id, root_path, sorting_key, created_at) VALUES (1, '', 'created_at', datetime('now'));",
+  );
+  db.run(
+    "INSERT OR IGNORE INTO indexer_state (id, root_path, sorting_key, current_index_id) VALUES (1, '', 'created_at', 1);",
   );
 }

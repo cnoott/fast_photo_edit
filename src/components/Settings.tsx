@@ -10,6 +10,7 @@ export function Settings({ projectId }: Props) {
   const [exportPath, setExportPath] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rootPath, setRootPath] = useState<string | null>(null);
 
   useEffect(() => {
     if (!projectId) return;
@@ -20,6 +21,7 @@ export function Settings({ projectId }: Props) {
     if (!projectId) return;
     const res = await fetchProjectSettings(projectId);
     setExportPath(res.exportPath ?? "");
+    setRootPath(res.rootPath ?? null);
   };
 
   const save = async () => {
@@ -27,6 +29,30 @@ export function Settings({ projectId }: Props) {
     await saveProjectSettings(projectId, { exportPath });
     setMessage("Saved");
     setTimeout(() => setMessage(null), 2000);
+  };
+
+  const refreshIndex = async () => {
+    if (!projectId || !rootPath) {
+      setMessage("No root path available to refresh");
+      return;
+    }
+    try {
+      setBusy(true);
+      setMessage("Refreshing index...");
+      await fetch(`${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/indexer/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rootDir: rootPath,
+          forceFullReindex: false,
+        }),
+      });
+      setMessage("Index refresh started");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const exportProject = async () => {
@@ -61,12 +87,15 @@ export function Settings({ projectId }: Props) {
               placeholder="/path/to/export"
             />
           </label>
-          <div className="row">
+          <div className="row" style={{ flexWrap: "wrap" }}>
             <button onClick={save} disabled={busy}>
               Save
             </button>
             <button onClick={exportProject} disabled={busy}>
               Export now
+            </button>
+            <button onClick={refreshIndex} disabled={busy || !rootPath}>
+              Refresh index
             </button>
           </div>
           {message && <div className="meta">{message}</div>}

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { fetchProjectImagesApi, undoApi, updateImageStateApi } from "../frontendApi";
 import { fetchProjectState } from "../stateApi";
+import { fetchProjects } from "../api";
 
 type Filter = "all" | "seen" | "unseen" | "in_project" | "not_in_project";
 
@@ -23,6 +24,7 @@ export function CullingView({ projectId }: Props) {
     }>
   >([]);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [rating, setRating] = useState<number | null>(null);
   const [progress, setProgress] = useState<{ seen: number; total: number }>({
@@ -31,6 +33,14 @@ export function CullingView({ projectId }: Props) {
   });
   const [currentFolder, setCurrentFolder] = useState<string | null>(null);
   const [focusOnLoad, setFocusOnLoad] = useState<number | null>(null);
+  const [viewMode, setViewMode] = useState<"single" | "grid">("single");
+  const currentPage = Math.floor(offset / limit);
+  const totalPages = Math.max(1, Math.ceil(progress.total / limit));
+  const [projectIndexId, setProjectIndexId] = useState<number | null>(null);
+  const [otherProjects, setOtherProjects] = useState<
+    Array<{ id: number; name: string; indexId?: number }>
+  >([]);
+  const [targetProjectId, setTargetProjectId] = useState<number | null>(null);
 
   const selected = images[0];
 
@@ -39,9 +49,14 @@ export function CullingView({ projectId }: Props) {
   }, [projectId]);
 
   useEffect(() => {
-    void load({ focusImageId: focusOnLoad, presetOffset: offset });
+    console.log("[culling] load", { offset, focusOnLoad, limit, filter });
+    void load({ focusImageId: focusOnLoad });
     if (focusOnLoad !== null) setFocusOnLoad(null);
   }, [offset, limit, filter, projectId, focusOnLoad]);
+
+  useEffect(() => {
+    setOffset((prev) => Math.floor(prev / limit) * limit);
+  }, [limit]);
 
   useEffect(() => {
     if (selected && !selected.seen) {
@@ -53,10 +68,18 @@ export function CullingView({ projectId }: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        next();
+        if (viewMode === "grid") {
+          nextPage();
+        } else {
+          next();
+        }
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        prev();
+        if (viewMode === "grid") {
+          prevPage();
+        } else {
+          prev();
+        }
       } else if (e.key === "p") {
         e.preventDefault();
         togglePick(true);
@@ -77,7 +100,10 @@ export function CullingView({ projectId }: Props) {
     try {
       const state = await fetchProjectState(projectId);
       setOffset(state.lastOffset ?? 0);
+      setProjectIndexId(state.indexId);
+      void loadOtherProjects(state.indexId);
       if (state.lastImageId) {
+        console.log("[culling] init with lastImageId", state.lastImageId);
         setFocusOnLoad(state.lastImageId);
       }
     } catch (err) {
@@ -85,9 +111,25 @@ export function CullingView({ projectId }: Props) {
     }
   };
 
-  const load = async (opts?: { focusImageId?: number | null; presetOffset?: number }) => {
+  const loadOtherProjects = async (indexId: number) => {
     try {
-      const effectiveOffset = opts?.presetOffset ?? offset;
+      const projects = await fetchProjects();
+      const filtered = projects.filter((p) => p.id !== projectId && (p.indexId ?? indexId) === indexId);
+      setOtherProjects(filtered);
+      const first = filtered[0];
+      if (first) setTargetProjectId(first.id);
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  };
+
+  const load = async (opts?: { focusImageId?: number | null }) => {
+    try {
+      const effectiveOffset = offset;
+      console.log("[culling] fetchProjectImagesApi", {
+        effectiveOffset,
+        focusImageId: opts?.focusImageId,
+      });
       const data = await fetchProjectImagesApi({
         projectId,
         limit,
@@ -96,12 +138,12 @@ export function CullingView({ projectId }: Props) {
         focusImageId: opts?.focusImageId ?? null,
       });
       setImages(data.images);
-      if (opts?.focusImageId !== undefined && data.offset !== undefined) {
+      if (opts?.focusImageId !== undefined && data.offset !== undefined && data.offset !== offset) {
+        console.log("[culling] server offset returned", data.offset);
         setOffset(data.offset);
-      } else if (opts?.presetOffset !== undefined) {
-        setOffset(opts.presetOffset);
       }
       if (data.images[0]) {
+        console.log("[culling] current first image", data.images[0].id);
         setRating(data.images[0].rating ?? null);
         setNotes("");
         setCurrentFolder(getFolder(data.images[0].path));
@@ -114,6 +156,9 @@ export function CullingView({ projectId }: Props) {
 
   const next = () => setOffset((o) => o + 1);
   const prev = () => setOffset((o) => Math.max(0, o - 1));
+  const maxPageOffset = Math.max(0, Math.floor(Math.max(progress.total - 1, 0) / limit) * limit);
+  const nextPage = () => setOffset((o) => Math.min(o + limit, maxPageOffset));
+  const prevPage = () => setOffset((o) => Math.max(0, o - limit));
 
   const markSeen = async (imageId: number) => {
     try {
@@ -175,6 +220,21 @@ export function CullingView({ projectId }: Props) {
     }
   };
 
+  const addToOtherProject = async () => {
+    if (!selected || !targetProjectId) return;
+    try {
+      await updateImageStateApi({
+        projectId: targetProjectId,
+        imageId: selected.id,
+        inProject: true,
+        seen: true,
+      });
+      setInfo("Added to project");
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  };
+
   const thumbUrl = useMemo(() => {
     if (!selected) return null;
     return `${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/thumbnails/${selected.id}`;
@@ -182,7 +242,8 @@ export function CullingView({ projectId }: Props) {
 
   const fullUrl = useMemo(() => {
     if (!selected) return null;
-    return `${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/images/${selected.id}?maxEdge=2000`;
+    // Request full resolution; server will only convert format (e.g., DNG -> JPEG) without downscaling.
+    return `${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/images/${selected.id}`;
   }, [selected]);
 
   return (
@@ -212,17 +273,52 @@ export function CullingView({ projectId }: Props) {
           Progress: Seen {progress.seen}/{progress.total}
           {currentFolder ? ` • Folder: ${currentFolder}` : ""}
         </div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <button
+            className="icon-button"
+            onClick={() => setViewMode("single")}
+            disabled={viewMode === "single"}
+          >
+            Single
+          </button>
+          <button
+            className="icon-button"
+            onClick={() => setViewMode("grid")}
+            disabled={viewMode === "grid"}
+          >
+            Grid
+          </button>
+        </div>
       </div>
 
       {error && <div className="error">{error}</div>}
+      {info && <div className="meta">{info}</div>}
 
-      {selected && (
+      {selected && viewMode === "single" && (
         <div className="viewer">
           <div className="status-row">
             <div>Seen: {selected.seen ? "Yes" : "No"}</div>
             <div>In project: {selected.inProject ? "Yes" : "No"}</div>
             <div>Rating: {selected.rating ?? "–"}</div>
+            <div>{selected.path ? selected.path.split(/[\\/]/).pop() : ""}</div>
           </div>
+          {otherProjects.length > 0 && (
+            <div className="row" style={{ alignItems: "center", marginBottom: 8 }}>
+              <select
+                value={targetProjectId ?? ""}
+                onChange={(e) => setTargetProjectId(Number(e.target.value))}
+              >
+                {otherProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button onClick={addToOtherProject} disabled={!targetProjectId}>
+                Add to project
+              </button>
+            </div>
+          )}
           {fullUrl && <img src={fullUrl} alt="full" className="hero" />}
           <div className="notes-row">
             <label>
@@ -249,25 +345,71 @@ export function CullingView({ projectId }: Props) {
         </div>
       )}
 
-      <div className="strip">
-        {images.map((img) => (
-          <div
-            key={img.id}
-            className={`thumb ${img.id === selected?.id ? "active" : ""}`}
-            onClick={() => {
-              setOffset(images.findIndex((i) => i.id === img.id));
-            }}
-          >
-            <img
-              src={`${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/thumbnails/${img.id}`}
-              alt=""
-            />
-            <div className="thumb-meta">
-              {img.inProject ? "✅" : img.seen ? "👁️" : "•"}
+      {viewMode === "single" && (
+        <div className="strip">
+          {images.map((img) => (
+            <div
+              key={img.id}
+              className={`thumb ${img.id === selected?.id ? "active" : ""}`}
+              onClick={() => {
+                const idx = images.findIndex((i) => i.id === img.id);
+                if (idx >= 0) {
+                  setOffset(offset + idx);
+                }
+              }}
+            >
+              <img
+                src={`${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/thumbnails/${img.id}`}
+                alt=""
+              />
+              <div className="thumb-meta">
+                {img.inProject ? "✅" : img.seen ? "👁️" : "•"}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {viewMode === "grid" && (
+        <>
+          <div className="row" style={{ alignItems: "center", marginTop: 8 }}>
+            <button className="icon-button" onClick={prevPage} disabled={offset === 0}>
+              ← Page
+            </button>
+            <button
+              className="icon-button"
+              onClick={nextPage}
+              disabled={offset >= maxPageOffset}
+            >
+              Page →
+            </button>
+            <div className="muted">
+              Page {currentPage + 1} / {totalPages}
             </div>
           </div>
-        ))}
-      </div>
+          <div className="grid-gallery">
+            {images.map((img) => (
+              <div
+                key={img.id}
+                className={`grid-card ${img.inProject ? "picked" : ""}`}
+                onClick={() => {
+                  setOffset(offset + images.findIndex((i) => i.id === img.id));
+                  setViewMode("single");
+                }}
+              >
+                <img
+                  src={`${import.meta.env.VITE_API_BASE ?? "http://localhost:4001"}/api/thumbnails/${img.id}`}
+                  alt=""
+                />
+                <div className="grid-meta">
+                  #{img.traversalOrder} • {img.inProject ? "Picked" : img.seen ? "Seen" : "New"}
+                </div>
+              </div>
+            ))}
+            {images.length === 0 && <div className="muted">No images in this page.</div>}
+          </div>
+        </>
+      )}
     </div>
   );
 }
